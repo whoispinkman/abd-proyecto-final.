@@ -1,0 +1,237 @@
+# ============================================================
+# Archivo: etl_config.yaml
+# Descripción:
+#   Configuración paramétrica del ETL:
+#   - Conexiones a PostgreSQL (Producción y QA)
+#   - Tablas a migrar
+#   - Reglas de enmascaramiento por columna
+#   - Parámetros de ejecución (full / incremental / dry_run)
+#   - Parámetros de rendimiento, logging y reintentos
+# ============================================================
+
+entorno:
+  nombre: "PROD_A_QA_VENTAS"
+  descripcion: "Migración de datos de ventas desde abd_prod (Producción) hacia abd_qa (QA) con enmascaramiento de PII."
+  # modo_ejecucion_default se puede sobreescribir por línea de comandos
+  modo_ejecucion_default: "incremental"     # valores posibles: full, incremental, dry_run
+  dias_historico_default: 365               # usado como ejemplo si queremos filtrar por últimos N días
+
+# ------------------------------------------------------------
+# Conexiones a las bases de datos
+# ------------------------------------------------------------
+# NOTA DE SEGURIDAD:
+#   La contraseña NO se guarda aquí. Solo se indica el nombre
+#   de la variable de entorno que debe contenerla.
+#   Ejemplo:
+#     - PG_PROD_PASSWORD
+#     - PG_QA_PASSWORD
+# ------------------------------------------------------------
+
+conexion_origen:
+  host: "localhost"
+  port: 5432
+  database: "abd_prod"
+  user: "abd_operator"
+  password_env_var: "PG_PROD_PASSWORD"
+
+conexion_destino:
+  host: "localhost"
+  port: 5432
+  database: "abd_qa"
+  user: "abd_operator"
+  password_env_var: "PG_QA_PASSWORD"
+
+
+# ------------------------------------------------------------
+# Parámetros generales del ETL
+# ------------------------------------------------------------
+
+etl:
+  batch_size: 1000             # Tamaño de lote para inserts
+  max_reintentos: 3            # Número máximo de reintentos ante error
+  esperar_entre_reintentos_segundos: 2
+  # Tabla de auditoría que se creará en abd_qa
+  tabla_auditoria: "negocio.ejecucion_etl"
+  tabla_log_detalle: "negocio.log_detalle_etl"
+
+# ------------------------------------------------------------
+# Tablas a migrar
+# ------------------------------------------------------------
+# Para cada tabla definimos:
+#   - nombre_logico   : etiqueta amigable
+#   - origen          : nombre totalmente calificado en abd_prod
+#   - destino         : nombre totalmente calificado en abd_qa
+#   - tipo_carga      : full / incremental
+#   - campo_watermark : campo para cargas incrementales (TIMESTAMPTZ)
+#   - llave_primaria  : lista de columnas PK
+#   - columnas        : configuración de enmascaramiento por columna
+# ------------------------------------------------------------
+
+tablas:
+  - nombre_logico: "clientes"
+    origen: "negocio.cliente"
+    destino: "negocio.cliente"
+    tipo_carga: "incremental"              # se puede cambiar a full si quieres
+    campo_watermark: "fecha_actualizacion"
+    llave_primaria: ["id_cliente"]
+    columnas:
+      - nombre: "id_cliente"
+        enmascarar: false
+
+      - nombre: "nombre"
+        enmascarar: true
+        regla_enmascaramiento: "sustitucion_nombre"
+
+      - nombre: "apellido_paterno"
+        enmascarar: true
+        regla_enmascaramiento: "sustitucion_apellido"
+
+      - nombre: "apellido_materno"
+        enmascarar: true
+        regla_enmascaramiento: "sustitucion_apellido"
+
+      - nombre: "correo_electronico"
+        enmascarar: true
+        regla_enmascaramiento: "hash_correo"
+
+      - nombre: "telefono"
+        enmascarar: true
+        regla_enmascaramiento: "formato_telefono"
+
+      - nombre: "direccion"
+        enmascarar: true
+        regla_enmascaramiento: "redaccion_direccion"
+
+      - nombre: "fecha_nacimiento"
+        enmascarar: true
+        regla_enmascaramiento: "generalizacion_fecha"
+
+      - nombre: "fecha_creacion"
+        enmascarar: false
+
+      - nombre: "fecha_actualizacion"
+        enmascarar: false
+
+  - nombre_logico: "pedidos"
+    origen: "negocio.pedido"
+    destino: "negocio.pedido"
+    tipo_carga: "incremental"
+    campo_watermark: "fecha_actualizacion"
+    llave_primaria: ["id_pedido"]
+    columnas:
+      - nombre: "id_pedido"
+        enmascarar: false
+
+      - nombre: "id_cliente"
+        enmascarar: false   # Se preserva para mantener integridad referencial
+
+      - nombre: "fecha_pedido"
+        enmascarar: false
+
+      - nombre: "total"
+        enmascarar: false
+
+      - nombre: "estado"
+        enmascarar: false
+
+      - nombre: "fecha_creacion"
+        enmascarar: false
+
+      - nombre: "fecha_actualizacion"
+        enmascarar: false
+
+  - nombre_logico: "detalles_pedido"
+    origen: "negocio.detalle_pedido"
+    destino: "negocio.detalle_pedido"
+    tipo_carga: "incremental"
+    campo_watermark: "fecha_actualizacion"
+    llave_primaria: ["id_detalle"]
+    columnas:
+      - nombre: "id_detalle"
+        enmascarar: false
+
+      - nombre: "id_pedido"
+        enmascarar: false
+
+      - nombre: "producto"
+        enmascarar: false
+
+      - nombre: "cantidad"
+        enmascarar: false
+
+      - nombre: "precio_unitario"
+        enmascarar: false
+
+      - nombre: "subtotal"
+        enmascarar: false
+
+      - nombre: "fecha_creacion"
+        enmascarar: false
+
+      - nombre: "fecha_actualizacion"
+        enmascarar: false
+
+# ------------------------------------------------------------
+# Reglas de enmascaramiento disponibles
+# ------------------------------------------------------------
+# Estas reglas serán implementadas en el código Python
+# (archivo src/masking.py). El ETL usará el valor de
+# "regla_enmascaramiento" definido en cada columna.
+# ------------------------------------------------------------
+
+enmascaramiento:
+  # Sal (salt) para hash determinista. La obtendremos de una
+  # variable de entorno para no exponerla en claro.
+  salt_env_var: "MASKING_SALT"
+  algoritmo_hash: "sha256"
+
+  reglas:
+    sustitucion_nombre:
+      tipo: "sustitucion_sintetica"
+      descripcion: "Genera nombres ficticios a partir de un catálogo interno."
+      categoria: "nombre"
+
+    sustitucion_apellido:
+      tipo: "sustitucion_sintetica"
+      descripcion: "Genera apellidos ficticios a partir de un catálogo interno."
+      categoria: "apellido"
+
+    hash_correo:
+      tipo: "hash_deterministico"
+      descripcion: "Aplica hash + salt al correo y construye un correo ficticio."
+      dominio_sintetico: "masked.local"
+
+    formato_telefono:
+      tipo: "formato_preservado"
+      descripcion: "Preserva longitud y formato del teléfono, cambia todos los dígitos."
+
+    redaccion_direccion:
+      tipo: "redaccion"
+      descripcion: "Reemplaza la dirección por un texto genérico o ficticio."
+
+    generalizacion_fecha:
+      tipo: "generalizacion_fecha"
+      descripcion: "Conserva solo información parcial de la fecha (por ejemplo, el año)."
+
+# ------------------------------------------------------------
+# Configuración de logging
+# ------------------------------------------------------------
+
+logging:
+  nivel: "INFO"                        # DEBUG, INFO, WARNING, ERROR
+  formato: "json"                      # json o texto_plano
+  ruta_archivo: "logs/etl_ejecucion.log"
+  incluir_en_consola: true             # Mostrar también en stdout
+
+# ------------------------------------------------------------
+# Modo de prueba (dry-run)
+# ------------------------------------------------------------
+# En modo dry_run el ETL:
+#   - Solo valida conexiones.
+#   - Cuenta registros que cumplirían los filtros.
+#   - NO inserta ni modifica datos en la BD destino.
+# ------------------------------------------------------------
+
+dry_run:
+  habilitado_por_default: false
+  limitar_registros_por_tabla: 1000    # Solo para reportes de conteo
